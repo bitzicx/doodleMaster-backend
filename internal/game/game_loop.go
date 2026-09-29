@@ -138,7 +138,7 @@ func (r *Room) runTurn(drawer *Player) {
 
                 b, _ := json.Marshal(event)
                 r.Broadcast <- BroadcastData{
-                    EventType: string(EventChat),
+                    EventType: EventChat,
                     SenderID:  "SERVER",
                     Payload:   b,
                 } 
@@ -162,7 +162,7 @@ func (r *Room) broadcastCorrectGuess(playerID string) {
 
     b, _ := json.Marshal(event)
     r.Broadcast <- BroadcastData{
-        EventType: string(EventCorrectGuess),
+        EventType: EventCorrectGuess,
         SenderID:  "SERVER",
         Payload:   b,
     }
@@ -223,7 +223,7 @@ func (r *Room) broadcastTurnEnd(word string) {
     }
     b, _ := json.Marshal(event)
     r.Broadcast <- BroadcastData{
-        EventType: string(EventTurnEnd),
+        EventType: EventTurnEnd,
         SenderID:  "SERVER",
         Payload:   b,
     }
@@ -236,7 +236,7 @@ func (r *Room) broadcastGameOver() {
     }
     b, _ := json.Marshal(event)
     r.Broadcast <- BroadcastData{
-        EventType: string(EventGameOver),
+        EventType: EventGameOver,
         SenderID:  "SERVER",
         Payload:   b,
     }
@@ -246,12 +246,12 @@ func (r *Room) broadcastGameOver() {
 
 func (r *Room) broadcastTimer(remaining int) {
     event := GameEvent{
-        Type:    "TIMER",
+        Type:    EventTimer,
         Payload: map[string]int{"remaining": remaining},
     }
     b, _ := json.Marshal(event)
     r.Broadcast <- BroadcastData{
-        EventType: "TIMER",
+        EventType: EventTimer,
         SenderID:  "SERVER",
         Payload:   b,
     }

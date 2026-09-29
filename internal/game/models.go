@@ -9,7 +9,7 @@ type DrawPoint struct {
 }
 
 type BroadcastData struct {
-	EventType string
+	EventType EventType
 	SenderID  string
 	Payload   []byte
 }
@@ -73,6 +73,8 @@ const (
 	EventGameOver     EventType = "game_over"
 	EventGuess        EventType = "guess"
 	EventCorrectGuess EventType = "correct_guess"
+	EventStartGame    EventType = "start_game"
+	EventTimer        EventType = "timer"
 )
 
 type GameEvent struct {

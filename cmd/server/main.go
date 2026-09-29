@@ -213,8 +213,8 @@ func readPump(player *game.Player, room *game.Room) {
 
 		log.Printf("player %s just trigger %s event", player.Username, event.Type)
 
-		if event.Type == "START_GAME" {
-			room.State.Status = "RUNNING"
+		if event.Type == game.EventStartGame {
+			room.State.Status = game.StatusStarted
 			room.BroadcastState()
 			go room.StartGameLoop()
 			log.Printf("Room %s Current Status is now: %s", room.State.ID, room.State.Status)
@@ -250,7 +250,7 @@ func readPump(player *game.Player, room *game.Room) {
 		}
 
 		room.Broadcast <- game.BroadcastData{
-			EventType: string(event.Type),
+			EventType: event.Type,
 			SenderID: player.ID,
 			Payload:  enrichedMessage,
 		}
