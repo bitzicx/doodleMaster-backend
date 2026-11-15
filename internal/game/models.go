@@ -53,7 +53,7 @@ type BaseRoom struct {
 	Type        GameType           `json:"type"`
 	Players     map[string]*Player `json:"players"`
 	CurrentTurn string             `json:"current_turn"`
-	CurrentWord string             `json:"current_word"`
+	CurrentWord string             `json:"-"`
 	WordMask    string             `json:"word_mask"` // "_ _ _ _" sent to guessers
 	Round       int                `json:"round"`
 	StartedAt   int64              `json:"started_at"`

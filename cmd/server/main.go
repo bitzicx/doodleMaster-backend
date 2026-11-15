@@ -3,6 +3,8 @@ package main
 import (
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"encoding/json"
@@ -19,11 +21,23 @@ var manager = game.NewGameManager()
 
 var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool {
-		return true // allow every one to connect
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return true
+		}
+		originURL, err := url.Parse(origin)
+		if err != nil {
+			return false
+		}
+		allowed := os.Getenv("ALLOWED_ORIGINS")
+		for _, candidate := range strings.Split(allowed, ",") {
+			if strings.TrimSpace(candidate) == originURL.Scheme+"://"+originURL.Host {
+				return true
+			}
+		}
+		return originURL.Host == r.Host
 	},
 }
-
-
 
 type CreateRoomRequest struct {
 	Username string `json:"username"`
@@ -41,6 +55,10 @@ func handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	err := json.NewDecoder(r.Body).Decode(&req)
 	if err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	if req.Username == "" || req.PlayerID == "" {
+		http.Error(w, "username and playerId are required", http.StatusBadRequest)
 		return
 	}
 
@@ -62,7 +80,6 @@ func handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(roomID))
 }
 
-
 type JoinRoomRequest struct {
 	RoomID   string `json:"roomId"`
 	Username string `json:"username"`
@@ -79,6 +96,10 @@ func handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	if req.RoomID == "" || req.PlayerID == "" {
+		http.Error(w, "roomId and playerId are required", http.StatusBadRequest)
 		return
 	}
 
@@ -123,21 +144,32 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		Send:     make(chan []byte, 256),
 	}
 
+	if !room.CanJoin(playerID) {
+		conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "room is full or unavailable"),
+			time.Now().Add(time.Second))
+		conn.Close()
+		return
+	}
+
 	room.Join <- player
 	go writePump(player)
 	readPump(player, room) // blocks until disconnect
 }
 
-
-func handleQuickJoin(w http.ResponseWriter, r *http.Request){
-	if r.Method != http.MethodPost{
+func handleQuickJoin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-		return 
+		return
 	}
 	var req CreateRoomRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request Body", http.StatusBadRequest)
-		return 
+		return
+	}
+	if req.Username == "" || req.PlayerID == "" {
+		http.Error(w, "username and playerId are required", http.StatusBadRequest)
+		return
 	}
 
 	roomId := manager.FindOrCreateRoom(req.PlayerID)
@@ -146,8 +178,6 @@ func handleQuickJoin(w http.ResponseWriter, r *http.Request){
 	w.Write([]byte(roomId))
 }
 
-
-
 // read from personal inbox and send to phone
 func writePump(player *game.Player) {
 	defer player.Conn.Close()
@@ -155,22 +185,21 @@ func writePump(player *game.Player) {
 	defer ticker.Stop()
 
 	for {
-		select{
-		case message, ok := <- player.Send:
-			if !ok{
+		select {
+		case message, ok := <-player.Send:
+			if !ok {
 				player.Conn.WriteMessage(websocket.CloseMessage, []byte{})
-				return 
+				return
 			}
 			player.Conn.WriteMessage(websocket.TextMessage, message)
-		case <- ticker.C:
-			if err :=  player.Conn.WriteMessage(websocket.PingMessage, nil); err != nil{
+		case <-ticker.C:
+			if err := player.Conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				log.Printf("Ping failed for player %s: %v", player.ID, err)
-				return 
-			} 
+				return
+			}
 		}
 	}
 }
-
 
 // listen from phone and Broadcast to room member
 func readPump(player *game.Player, room *game.Room) {
@@ -179,12 +208,12 @@ func readPump(player *game.Player, room *game.Room) {
 		player.Conn.Close()
 	}()
 
-	player.Conn.SetReadDeadline(time.Now().Add(60*time.Second))
+	player.Conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 
-	player.Conn.SetPongHandler(func(string) error{
-		player.Conn.SetReadDeadline(time.Now().Add(60*time.Second))
+	player.Conn.SetPongHandler(func(string) error {
+		player.Conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 		log.Printf("Pong receivef rom player %s", player.ID)
-		return nil 
+		return nil
 	})
 
 	for {
@@ -214,15 +243,16 @@ func readPump(player *game.Player, room *game.Room) {
 		log.Printf("player %s just trigger %s event", player.Username, event.Type)
 
 		if event.Type == game.EventStartGame {
-			room.State.Status = game.StatusStarted
-			room.BroadcastState()
-			go room.StartGameLoop()
-			log.Printf("Room %s Current Status is now: %s", room.State.ID, room.State.Status)
+			if room.TryStart() {
+				room.BroadcastState()
+				go room.StartGameLoop()
+				log.Printf("Room %s Current Status is now: started", room.ID())
+			}
 
 			continue
 		}
 
-		if event.Type == game.EventChat{
+		if event.Type == game.EventChat {
 			payloadMap, ok := event.Payload.(map[string]interface{})
 			if !ok {
 				log.Println("CHAT payload is not an object")
@@ -237,47 +267,45 @@ func readPump(player *game.Player, room *game.Room) {
 
 			log.Printf("player %s guessed: %s", player.ID, text)
 
-			if room.State.Status == game.StatusStarted {
+			if room.IsStarted() {
 				select {
 				case room.Guess <- game.GuessEvent{PlayerID: player.ID, Text: text}:
 				default:
 				}
-				
+
 				continue
 			}
 
-			
 		}
 
 		room.Broadcast <- game.BroadcastData{
 			EventType: event.Type,
-			SenderID: player.ID,
-			Payload:  enrichedMessage,
+			SenderID:  player.ID,
+			Payload:   enrichedMessage,
 		}
 	}
 
-} 
+}
 
-func main(){
+func main() {
 
 	port := os.Getenv("PORT")
-	if port == ""{
+	if port == "" {
 		port = "8080"
 	}
 
 	// endpoint for continuous pings
-	http.HandleFunc("/health", func(w http.ResponseWriter, r * http.Request){
+	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("OK"))
 	})
-
 
 	http.HandleFunc("/create", handleCreateRoom)
 	http.HandleFunc("/quickjoin", handleQuickJoin)
 	http.HandleFunc("/join", handleJoinRoom)
 	http.HandleFunc("/ws", handleWebSocket)
-	log.Println("server running on port 8080")
-	if err := http.ListenAndServe(":8080", nil); err != nil {
+	log.Printf("server running on port %s", port)
+	if err := http.ListenAndServe(":"+port, nil); err != nil {
 		log.Fatalf("server failed: %v\n", err)
 	}
 

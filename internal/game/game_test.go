@@ -1,46 +1,40 @@
 package game
 
-
 import (
 	"strings"
 	"testing"
 )
 
-
 // ------------------ BUILD MASKTESTS -------------------------
-func TestBuildMask_SingleWork(t *testing.T){
+func TestBuildMask_SingleWork(t *testing.T) {
 
 	// input -> "cat"   output -> "_ _ _"
 	result := buildMask("cat")
 
-	if result != "_ _ _"{
+	if result != "_ _ _" {
 		t.Errorf("expected _ _ _ got %s", result)
 	}
 }
 
-
-func TestBiuldMask_PreservesSpaces(t *testing.T){
+func TestBiuldMask_PreservesSpaces(t *testing.T) {
 	// hot dog -> "_ _ _  _ _ _"
-	result := buildMask("hot dog") 
-	if result != "_ _ _   _ _ _"{
+	result := buildMask("hot dog")
+	if result != "_ _ _   _ _ _" {
 		t.Errorf("Error expected '_ _ _   _ _ _' , got %s", result)
 	}
 }
 
-
-
-func TestBuildMask_SingleWord(t *testing.T){
+func TestBuildMask_SingleWord(t *testing.T) {
 	// "s" -> "_"
 	var words = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-	for _, char := range words{
+	for _, char := range words {
 		result := buildMask(string(char))
-		if result != "_"{
+		if result != "_" {
 			t.Errorf("Error expected '_' but got %s ", result)
 		}
 
 	}
 }
-
 
 func TestBuildMask_LongerWord(t *testing.T) {
 	// "elephant" has 8 letters → 8 underscores separated by spaces
