@@ -41,14 +41,13 @@ func (manager *GameManager) FindOrCreateRoom(host string) string {
 
 	// look for a waiting room with space
 	for id, room := range manager.Rooms {
-		if room.Status() == StatusWaiting &&
-			room.PlayerCount() < MaxPlayersPerRoom {
+		if room.Joinable() {
 			return id
 		}
 	}
 
 	// no room found — create a new one
-	roomID := GenerateRoomId()
+	roomID := manager.uniqueRoomIDLocked()
 	room := NewRoom(roomID, GameTypeClassic, host, manager)
 	manager.Rooms[roomID] = room
 	go room.Run()
@@ -56,10 +55,39 @@ func (manager *GameManager) FindOrCreateRoom(host string) string {
 	return roomID
 }
 
-func (manager *GameManager) DeleteRoom(id string) {
+// uniqueRoomIDLocked is called while holding the manager lock, so ID
+// generation and insertion cannot overwrite another concurrently created room.
+func (manager *GameManager) uniqueRoomIDLocked() string {
+	for {
+		id := GenerateRoomId()
+		if _, exists := manager.Rooms[id]; !exists {
+			return id
+		}
+	}
+}
+
+func (manager *GameManager) CreateNewRoom(gameType GameType, host string) *Room {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
+	return manager.createRoomLocked(manager.uniqueRoomIDLocked(), gameType, host)
+}
+
+func (manager *GameManager) removeRoom(room *Room) {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if manager.Rooms[room.ID()] == room {
+		delete(manager.Rooms, room.ID())
+	}
+}
+
+func (manager *GameManager) DeleteRoom(id string) {
+	manager.mu.Lock()
+	room := manager.Rooms[id]
 	delete(manager.Rooms, id)
+	manager.mu.Unlock()
+	if room != nil {
+		room.Stop()
+	}
 	log.Printf("Room %s deleted", id)
 }
 
@@ -69,13 +97,17 @@ func (manager *GameManager) CreateRoom(id string, gameType GameType, host string
 	manager.mu.Lock()         //lock before creating
 	defer manager.mu.Unlock() // automatically unlock after finishing
 
+	if room, exists := manager.Rooms[id]; exists {
+		return room
+	}
+	return manager.createRoomLocked(id, gameType, host)
+}
+
+func (manager *GameManager) createRoomLocked(id string, gameType GameType, host string) *Room {
 	room := NewRoom(id, gameType, host, manager)
 	manager.Rooms[id] = room
-
 	go room.Run()
-
 	return room
-
 }
 
 func (manager *GameManager) GetRoom(id string) (*Room, error) {
@@ -87,6 +119,11 @@ func (manager *GameManager) GetRoom(id string) (*Room, error) {
 
 	if !exists {
 		return nil, errors.New("room not found")
+	}
+	select {
+	case <-room.Done():
+		return nil, errors.New("room not found")
+	default:
 	}
 	return room, nil
 }

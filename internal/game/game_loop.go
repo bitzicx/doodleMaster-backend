@@ -1,139 +1,167 @@
 package game
 
 import (
-	"encoding/json"
 	"fmt"
-	"log"
 	"math/rand"
 	"strings"
 	"time"
 )
 
-func (r *Room) StartGameLoop() {
-	r.mu.Lock()
-	r.State.TurnOrder = make([]string, 0, len(r.State.Players))
-	for id := range r.State.Players {
-		r.State.TurnOrder = append(r.State.TurnOrder, id)
-		r.State.Scores[id] = 0
-	}
+func (r *Room) startGameLoop() {
+	r.mu.RLock()
 	turnOrder := append([]string(nil), r.State.TurnOrder...)
-	r.mu.Unlock()
-
-	for round := 0; round < 3; round++ {
-		for i, playerID := range turnOrder {
-			drawer, ok := r.Player(playerID)
-			if !ok {
-				continue
-			}
-			r.mu.Lock()
-			r.State.Round = i + 1
+	r.mu.RUnlock()
+	for round := 1; round <= roundsPerGame; round++ {
+		r.mu.Lock()
+		if r.closedLocked() {
 			r.mu.Unlock()
-			r.runTurn(drawer)
-			time.Sleep(2 * time.Second)
+			return
+		}
+		r.State.Round = round
+		r.mu.Unlock()
+		for _, playerID := range turnOrder {
+			r.runTurn(playerID)
+			if !r.wait(r.pause) {
+				return
+			}
 		}
 	}
-
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closedLocked() {
+		return
+	}
 	r.State.Status = StatusFinished
-	r.mu.Unlock()
-	r.BroadcastState()
+	r.publishEventLocked(GameEvent{Type: EventGameOver, Payload: copyScores(r.State.Scores)})
+	r.broadcastStateLocked()
 }
 
-func (r *Room) runTurn(drawer *Player) {
-	word := doodles[rand.Intn(len(doodles))].Name
-	mask := buildMask(word)
+func (r *Room) wait(duration time.Duration) bool {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-r.done:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
 
+func (r *Room) runTurn(drawerID string) {
 	r.mu.Lock()
+	drawer := r.State.Players[drawerID]
+	if r.closedLocked() || drawer == nil {
+		r.mu.Unlock()
+		return
+	}
+	word := doodles[rand.Intn(len(doodles))].Name
+	r.turnID++
 	r.State.CurrentTurn = drawer.ID
 	r.State.CurrentWord = word
-	r.State.WordMask = mask
+	r.State.WordMask = buildMask(word)
 	r.State.GuessedBy = make(map[string]bool)
-	nonDrawers := len(r.State.Players) - 1
+	r.turnDeadline = time.Now().Add(r.duration)
+	for _, player := range r.State.Players {
+		r.sendEventLocked(player, GameEvent{Type: EventTurnStart, Payload: r.turnStartPayloadLocked(player.ID, drawer)})
+	}
+	r.publishEventLocked(GameEvent{Type: EventTimer, Payload: map[string]int{"remaining": r.remainingLocked()}})
+	r.broadcastStateLocked()
 	r.mu.Unlock()
 
-	r.broadcastTurnStart(drawer, word, mask)
-	r.BroadcastState()
-	time.Sleep(2 * time.Second)
-
-	for len(r.Guess) > 0 {
-		<-r.Guess
-	}
-
-	timer := time.NewTimer(40 * time.Second)
+	timer := time.NewTimer(r.duration)
 	ticker := time.NewTicker(time.Second)
 	defer timer.Stop()
 	defer ticker.Stop()
-
-	remaining := 40
+	defer r.endTurn(word)
 	for {
-		select {
-		case <-timer.C:
-			r.broadcastTurnEnd(word)
+		r.mu.RLock()
+		finished := r.closedLocked() || r.turnCompleteLocked(drawerID)
+		r.mu.RUnlock()
+		if finished {
 			return
+		}
+		select {
+		case <-r.done:
+			return
+		case <-timer.C:
+			return
+		case <-r.playersChanged: // Re-evaluate the connected guessers and drawer.
 		case <-ticker.C:
-			remaining--
-			r.broadcastTimer(remaining)
-			if _, stillHere := r.Player(drawer.ID); !stillHere {
-				log.Printf("Drawer %s left — ending turn early", drawer.Username)
-				r.broadcastTurnEnd(word)
-				return
-			}
-		case guess := <-r.Guess:
-			if guess.PlayerID == drawer.ID {
-				continue
-			}
-
-			if !strings.EqualFold(strings.TrimSpace(guess.Text), word) {
-				event := GameEvent{
-					Type:     EventChat,
-					SenderID: guess.PlayerID,
-					Payload:  map[string]string{"message": guess.Text},
-				}
-				b, err := json.Marshal(event)
-				if err != nil {
-					log.Printf("marshal chat event: %v", err)
-					continue
-				}
-				r.Broadcast <- BroadcastData{EventType: EventChat, SenderID: "SERVER", Payload: b}
-				continue
-			}
-
 			r.mu.Lock()
-			if r.State.GuessedBy[guess.PlayerID] {
-				r.mu.Unlock()
-				continue
-			}
-			r.State.GuessedBy[guess.PlayerID] = true
-			r.State.Scores[guess.PlayerID]++
-			r.State.Scores[drawer.ID]++
-			guessedCount := len(r.State.GuessedBy)
+			r.publishEventLocked(GameEvent{Type: EventTimer, Payload: map[string]int{"remaining": r.remainingLocked()}})
 			r.mu.Unlock()
-
-			r.broadcastCorrectGuess(guess.PlayerID)
-			r.BroadcastState()
-			if guessedCount >= nonDrawers {
-				r.broadcastTurnEnd(word)
-				return
-			}
+		case guess := <-r.guesses:
+			r.processGuess(guess, drawerID, word)
 		}
 	}
 }
 
-func (r *Room) broadcastCorrectGuess(playerID string) {
-	player, ok := r.Player(playerID)
-	if !ok {
+func (r *Room) remainingLocked() int {
+	remaining := int((time.Until(r.turnDeadline) + time.Second - 1) / time.Second)
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
+}
+
+func (r *Room) turnStartPayloadLocked(playerID string, drawer *Player) TurnStartPayload {
+	payload := TurnStartPayload{DrawerID: drawer.ID, DrawerName: drawer.Username,
+		WordMask: r.State.WordMask, Duration: r.remainingLocked()}
+	if playerID == drawer.ID {
+		payload.Word = r.State.CurrentWord
+	}
+	return payload
+}
+
+func (r *Room) turnCompleteLocked(drawerID string) bool {
+	if r.State.Players[drawerID] == nil {
+		return true
+	}
+	for id := range r.State.Players {
+		if id != drawerID && !r.State.GuessedBy[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Room) processGuess(guess GuessEvent, drawerID, word string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	player := r.State.Players[guess.PlayerID]
+	if r.closedLocked() || player == nil || guess.turnID != r.turnID || r.State.CurrentTurn != drawerID ||
+		guess.PlayerID == drawerID || r.State.GuessedBy[guess.PlayerID] || !time.Now().Before(r.turnDeadline) {
 		return
 	}
-	event := GameEvent{
-		Type:     EventChat,
-		SenderID: "SERVER",
-		Payload:  map[string]string{"message": fmt.Sprintf("%s guessed the word!", player.Username)},
-	}
-	b, err := json.Marshal(event)
-	if err != nil {
+	if !strings.EqualFold(strings.TrimSpace(guess.Text), word) {
+		r.publishEventLocked(GameEvent{Type: EventChat, SenderID: guess.PlayerID, Payload: map[string]string{"message": guess.Text}})
 		return
 	}
-	r.Broadcast <- BroadcastData{EventType: EventCorrectGuess, SenderID: "SERVER", Payload: b}
+	r.State.GuessedBy[guess.PlayerID] = true
+	r.State.Scores[guess.PlayerID]++
+	r.State.Scores[drawerID]++
+	player.Score = r.State.Scores[guess.PlayerID]
+	if drawer := r.State.Players[drawerID]; drawer != nil {
+		drawer.Score = r.State.Scores[drawerID]
+	}
+	// The Android client displays correct-guess announcements as chat messages.
+	r.publishEventLocked(GameEvent{Type: EventChat, SenderID: "SERVER",
+		Payload: map[string]string{"message": fmt.Sprintf("%s guessed the word!", player.Username)}})
+	r.broadcastStateLocked()
+}
+
+func (r *Room) endTurn(word string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closedLocked() {
+		return
+	}
+	r.publishEventLocked(GameEvent{Type: EventTurnEnd, Payload: TurnEndPayload{
+		Word: word, Scores: copyScores(r.State.Scores), GuessedBy: copyGuessedBy(r.State.GuessedBy)}})
+	r.State.CurrentTurn = ""
+	r.State.CurrentWord = ""
+	r.State.WordMask = ""
+	r.broadcastStateLocked()
 }
 
 func buildMask(word string) string {
@@ -144,71 +172,6 @@ func buildMask(word string) string {
 		}
 	}
 	return strings.Join(parts, " ")
-}
-
-func (r *Room) broadcastTurnStart(drawer *Player, word, mask string) {
-	r.mu.RLock()
-	players := make([]*Player, 0, len(r.State.Players))
-	for _, player := range r.State.Players {
-		players = append(players, player)
-	}
-	r.mu.RUnlock()
-
-	for _, player := range players {
-		payload := TurnStartPayload{
-			DrawerID: drawer.ID, DrawerName: drawer.Username,
-			WordMask: mask, Duration: 40,
-		}
-		if player.ID == drawer.ID {
-			payload.Word = word
-		}
-		b, err := json.Marshal(GameEvent{Type: EventTurnStart, Payload: payload})
-		if err != nil {
-			continue
-		}
-		r.sendToPlayer(player, b)
-	}
-}
-
-func (r *Room) sendToPlayer(player *Player, message []byte) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	current, ok := r.State.Players[player.ID]
-	if !ok || current.Conn != player.Conn {
-		return
-	}
-	select {
-	case current.Send <- message:
-	default:
-	}
-}
-
-func (r *Room) broadcastTurnEnd(word string) {
-	r.mu.RLock()
-	scores := copyScores(r.State.Scores)
-	guessedBy := copyGuessedBy(r.State.GuessedBy)
-	r.mu.RUnlock()
-	b, err := json.Marshal(GameEvent{
-		Type:    EventTurnEnd,
-		Payload: TurnEndPayload{Word: word, Scores: scores, GuessedBy: guessedBy},
-	})
-	if err != nil {
-		return
-	}
-	r.Broadcast <- BroadcastData{EventType: EventTurnEnd, SenderID: "SERVER", Payload: b}
-}
-
-func (r *Room) broadcastGameOver() {
-	r.mu.RLock()
-	scores := copyScores(r.State.Scores)
-	roomID := r.State.ID
-	r.mu.RUnlock()
-	b, err := json.Marshal(GameEvent{Type: EventGameOver, Payload: scores})
-	if err != nil {
-		return
-	}
-	r.Broadcast <- BroadcastData{EventType: EventGameOver, SenderID: "SERVER", Payload: b}
-	log.Printf("Room %s game over. Scores: %v", roomID, scores)
 }
 
 func copyScores(scores map[string]int) map[string]int {
@@ -225,14 +188,4 @@ func copyGuessedBy(guessedBy map[string]bool) map[string]bool {
 		result[id] = guessed
 	}
 	return result
-}
-
-func (r *Room) broadcastTimer(remaining int) {
-	b, err := json.Marshal(GameEvent{
-		Type: EventTimer, Payload: map[string]int{"remaining": remaining},
-	})
-	if err != nil {
-		return
-	}
-	r.Broadcast <- BroadcastData{EventType: EventTimer, SenderID: "SERVER", Payload: b}
 }

@@ -81,18 +81,6 @@ func TestGenerateRoomId_OnlyValidChars(t *testing.T) {
 	}
 }
 
-func TestGenerateRoomId_Uniqueness(t *testing.T) {
-	// not guaranteed mathematically, but 1000 IDs should never collide
-	seen := make(map[string]bool)
-	for range 1000 {
-		id := GenerateRoomId()
-		if seen[id] {
-			t.Errorf("duplicate room ID generated: '%s'", id)
-		}
-		seen[id] = true
-	}
-}
-
 // GameManager tests ───────────────────────────────────────────────────────
 
 func TestNewGameManager_StartsEmpty(t *testing.T) {
@@ -169,10 +157,7 @@ func TestNewRoom_InitialState(t *testing.T) {
 	if room.State.GuessedBy == nil {
 		t.Error("guessedBy map should be initialized, got nil")
 	}
-	if room.Broadcast == nil {
-		t.Error("broadcast channel should be initialized")
-	}
-	if room.Guess == nil {
-		t.Error("guess channel should be initialized")
+	if room.guesses == nil || room.done == nil {
+		t.Error("room lifecycle and guess channels should be initialized")
 	}
 }

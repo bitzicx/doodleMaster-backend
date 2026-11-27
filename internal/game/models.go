@@ -66,6 +66,8 @@ type EventType string
 
 const (
 	EventDraw         EventType = "draw"
+	EventUndo         EventType = "undo"
+	EventClear        EventType = "clear"
 	EventChat         EventType = "chat"
 	EventState        EventType = "state_update"
 	EventTurnStart    EventType = "turn_start"
