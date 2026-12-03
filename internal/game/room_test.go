@@ -205,7 +205,7 @@ func TestRelayRejectsForgedEventsAndNonDrawer(t *testing.T) {
 			t.Fatalf("accepted forged %s", typ)
 		}
 	}
-	for _, typ := range []EventType{EventDraw, EventUndo, EventClear} {
+	for _, typ := range []EventType{EventDraw, EventDrawStream, EventUndo, EventClear} {
 		if r.Relay(guest, GameEvent{Type: typ}) {
 			t.Fatalf("non-drawer sent %s", typ)
 		}

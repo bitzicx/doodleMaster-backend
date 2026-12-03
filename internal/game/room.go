@@ -38,7 +38,7 @@ type Room struct {
 
 func NewRoom(id string, gameType GameType, host string, manager *GameManager) *Room {
 	return &Room{
-		State: BaseRoom{ID: id, Type: gameType, Host: host, Status: StatusWaiting,
+		State: BaseRoom{ID: id, Type: gameType, Host: host, Status: StatusWaiting, Features: []string{"draw_stream"},
 			Players: make(map[string]*Player), GuessedBy: make(map[string]bool), Scores: make(map[string]int)},
 		manager: manager, done: make(chan struct{}), playersChanged: make(chan struct{}, 1),
 		guesses: make(chan GuessEvent, 64), duration: turnDuration, pause: turnPause, idleTimeout: emptyRoomTimeout,
@@ -239,7 +239,7 @@ func (r *Room) Relay(player *Player, event GameEvent) bool {
 		if r.State.Status != StatusWaiting {
 			return false
 		}
-	case EventDraw, EventUndo, EventClear:
+	case EventDraw, EventDrawStream, EventUndo, EventClear:
 		if r.State.Status != StatusStarted || r.State.CurrentTurn != player.ID {
 			return false
 		}
@@ -283,6 +283,7 @@ func (r *Room) stateSnapshotLocked() BaseRoom {
 	state.Scores = copyScores(r.State.Scores)
 	state.GuessedBy = copyGuessedBy(r.State.GuessedBy)
 	state.TurnOrder = append([]string{}, r.State.TurnOrder...)
+	state.Features = append([]string{}, r.State.Features...)
 	return state
 }
 
@@ -312,7 +313,7 @@ func (r *Room) publishLocked(data BroadcastData) bool {
 		return false
 	}
 	for _, p := range r.State.Players {
-		if p.ID == data.SenderID && data.EventType == EventDraw {
+		if p.ID == data.SenderID && (data.EventType == EventDraw || data.EventType == EventDrawStream) {
 			continue
 		}
 		select {

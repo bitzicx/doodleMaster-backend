@@ -47,6 +47,7 @@ const (
 
 // BaseRoom is the in-memory arena
 type BaseRoom struct {
+	Features    []string           `json:"features"`
 	Host        string             `json:"host"`
 	ID          string             `json:"id"`
 	Status      RoomStatus         `json:"status"`
@@ -66,6 +67,7 @@ type EventType string
 
 const (
 	EventDraw         EventType = "draw"
+	EventDrawStream   EventType = "draw_stream"
 	EventUndo         EventType = "undo"
 	EventClear        EventType = "clear"
 	EventChat         EventType = "chat"

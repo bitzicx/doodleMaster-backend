@@ -235,3 +235,33 @@ func TestOriginValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestLivePointsArriveBeforeCompletedStroke(t *testing.T) {
+	server := testServer(t)
+	room := serverRoom(t)
+	host := socket(t, server, room, "a-host")
+	guest := socket(t, server, room, "z-guest")
+	sendEvent(t, host, game.GameEvent{Type: game.EventStartGame})
+	socketEvent(t, host, game.EventTurnStart)
+	socketEvent(t, guest, game.EventTurnStart)
+	for offset := 0; offset < 3; offset++ {
+		sendEvent(t, host, game.GameEvent{Type: game.EventDrawStream, Payload: map[string]any{
+			"strokeId": "live-stroke", "phase": "points", "offset": offset,
+			"points": []map[string]float64{{"x": float64(offset) / 10, "y": 0.2}},
+			"color":  "#FF000000", "strokeWidth": 5,
+		}})
+		// The read must complete before the next batch or any final draw is sent.
+		event := socketEvent(t, guest, game.EventDrawStream)
+		payload := event.Payload.(map[string]any)
+		if event.SenderID != "a-host" || payload["strokeId"] != "live-stroke" || payload["offset"] != float64(offset) {
+			t.Fatalf("incorrect streaming payload: %+v", event)
+		}
+	}
+	sendEvent(t, host, game.GameEvent{Type: game.EventDraw, Payload: map[string]any{
+		"strokeId": "live-stroke", "points": []map[string]float64{{"x": 0, "y": 0.2}, {"x": 0.1, "y": 0.2}, {"x": 0.2, "y": 0.2}},
+		"color": "#FF000000", "strokeWidth": 5,
+	}})
+	socketEvent(t, guest, game.EventDraw)
+	sendEvent(t, host, game.GameEvent{Type: game.EventUndo})
+	socketEvent(t, guest, game.EventUndo)
+}

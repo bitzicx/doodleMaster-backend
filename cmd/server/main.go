@@ -292,7 +292,7 @@ func readPump(player *game.Player, room *game.Room) {
 			if ok && strings.TrimSpace(text) != "" {
 				room.SubmitGuess(player, text)
 			}
-		case game.EventDraw, game.EventUndo, game.EventClear:
+		case game.EventDraw, game.EventDrawStream, game.EventUndo, game.EventClear:
 			room.Relay(player, event)
 		}
 
